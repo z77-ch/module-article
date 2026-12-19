@@ -2,8 +2,10 @@
 
 namespace Z77\Module\Article\Stock\Repositories;
 
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\ParameterType;
 use Z77\Module\Article\Stock\StockFigure;
+use Z77\Module\Article\Stock\StockGoLive;
 use Z77\Module\Article\Stock\StockKind;
 use Z77\Module\Article\Stock\StockListRow;
 use Z77\Module\Article\Stock\StockMovementRow;
@@ -52,6 +54,38 @@ class StockMovementRepository extends DoctrineRepository
     }
 
     /**
+     * {@see heldBy()} for many documents of one source type at once (the go-live step asks for every
+     * open document, P7b stage 4) — per reference the same rows; one without a movement is left out.
+     *
+     * @param list<string> $sourceRefs
+     * @return array<string, list<array{line_ref: string, variant_id: int, place_code: string, reserved: int, consumed: int}>> ref → its keys
+     */
+    public function heldByEach(string $sourceType, array $sourceRefs): array
+    {
+        $held = [];
+        foreach (array_chunk($sourceRefs, 1000) as $refs) {
+            $rows = $this->connection()->fetchAllAssociative(
+                'SELECT source_ref, line_ref, variant_id, place_code, SUM(reserved_delta) AS reserved_sum, SUM(quantity_delta) AS quantity_sum'
+                . ' FROM stock_movement WHERE source_type = ? AND source_ref IN (?)'
+                . ' GROUP BY source_ref, line_ref, variant_id, place_code',
+                [$sourceType, $refs],
+                [ParameterType::STRING, ArrayParameterType::STRING]
+            );
+            foreach ($rows as $row) {
+                $held[(string) $row['source_ref']][] = [
+                    'line_ref'   => (string) $row['line_ref'],
+                    'variant_id' => (int) $row['variant_id'],
+                    'place_code' => (string) $row['place_code'],
+                    'reserved'   => Thousandths::of((string) $row['reserved_sum']),
+                    'consumed'   => -Thousandths::of((string) $row['quantity_sum']),
+                ];
+            }
+        }
+
+        return $held;
+    }
+
+    /**
      * The sums per variant of $variantIds — on hand and reserved, thousandths; a variant without
      * a movement is left out (the caller answers zero).
      *
@@ -75,6 +109,26 @@ class StockMovementRepository extends DoctrineRepository
         }
 
         return $sums;
+    }
+
+    /**
+     * Which of $variantIds have a RECORDED stock: at least one movement that does not come from a
+     * source document — any kind but `source` (goods receipt, correction, opening, stocktake …).
+     *
+     * @param list<int> $variantIds
+     * @return list<int>
+     */
+    public function recorded(array $variantIds): array
+    {
+        if ($variantIds === []) {
+            return [];
+        }
+
+        return array_map('intval', $this->connection()->fetchFirstColumn(
+            'SELECT DISTINCT variant_id FROM stock_movement WHERE variant_id IN (' . implode(', ', array_fill(0, count($variantIds), '?')) . ') AND kind <> ? ORDER BY variant_id',
+            [...array_values($variantIds), StockKind::SOURCE],
+            [...array_fill(0, count($variantIds), ParameterType::INTEGER), ParameterType::STRING]
+        ));
     }
 
     /**
@@ -103,6 +157,76 @@ class StockMovementRepository extends DoctrineRepository
         }
 
         return $sums;
+    }
+
+    /**
+     * The variants whose STOCK «Lager in Betrieb nehmen» moved after $moment ({@see StockGoLive::TRIGGER};
+     * a movement that only reserves does not count) — with the latest such movement. Usually none.
+     *
+     * @return array<int, \DateTimeImmutable> variant id → effective_at
+     */
+    public function broughtInAfter(\DateTimeImmutable $moment): array
+    {
+        $rows = $this->connection()->fetchAllKeyValue(
+            'SELECT variant_id, MAX(effective_at) FROM stock_movement WHERE effective_at > ? AND trigger_text = ? AND quantity_delta <> 0 GROUP BY variant_id',
+            [$moment->format('Y-m-d H:i:s'), StockGoLive::TRIGGER]
+        );
+
+        return array_map(static fn(mixed $at): \DateTimeImmutable => new \DateTimeImmutable((string) $at), $rows);
+    }
+
+    /**
+     * The variants an «Anfangsbestand» was booked for after $moment — with the latest one. One that was
+     * reversed does not count: document and counter document add up to nothing. Usually none.
+     *
+     * @return array<int, \DateTimeImmutable> variant id → effective_at
+     */
+    public function openedAfter(\DateTimeImmutable $moment): array
+    {
+        $rows = $this->connection()->fetchAllAssociative(
+            'SELECT variant_id, source_ref, effective_at FROM stock_movement WHERE effective_at > ? AND kind = ? ORDER BY effective_at',
+            [$moment->format('Y-m-d H:i:s'), StockKind::OPENING]
+        );
+        if ($rows === []) {
+            return [];
+        }
+        $stands = $this->standing(array_map(static fn(array $r): int => (int) $r['source_ref'], $rows));
+        $opened = [];
+        foreach ($rows as $row) {
+            if ($stands[(int) $row['source_ref']]) {
+                $opened[(int) $row['variant_id']] = new \DateTimeImmutable((string) $row['effective_at']);
+            }
+        }
+
+        return $opened;
+    }
+
+    /**
+     * Whether each manual document still stands. A reversed one does not; it does again when its
+     * counter document was reversed in turn, and so on along the chain.
+     *
+     * @param list<int> $documentIds
+     * @return array<int, bool> document id → stands
+     */
+    private function standing(array $documentIds): array
+    {
+        $stands = array_fill_keys($documentIds, true);
+        $ends   = array_combine($documentIds, $documentIds);   // last document of a chain → the one asked for
+        while ($ends !== []) {
+            $next = [];
+            foreach ($this->connection()->fetchAllKeyValue(
+                'SELECT id, reverses_id FROM stock_document WHERE reverses_id IN (?)',
+                [array_keys($ends)],
+                [ArrayParameterType::INTEGER]
+            ) as $counterId => $reversedId) {
+                $asked            = $ends[(int) $reversedId];
+                $stands[$asked]   = !$stands[$asked];
+                $next[$counterId] = $asked;
+            }
+            $ends = $next;
+        }
+
+        return $stands;
     }
 
     /**
@@ -147,6 +271,39 @@ class StockMovementRepository extends DoctrineRepository
                 $r['cost_price'] !== null ? Money::fromDecimal((string) $r['cost_price'], $currency) : null,
             );
         }, $rows);
+    }
+
+    /**
+     * Every variant of the articles that keep stock, by number — the articles of «Bestand per
+     * Stichtag» (P7b stage 6, {@see \Z77\Module\Article\Stock\StockAtList}), active or not, with
+     * TODAY's cost price; not paged, the figures come from {@see onHandAt()}.
+     *
+     * @param list<int>|null $groupIds null = all product groups
+     * @return list<array{variant_id: int, product_id: int, number: string, name: string, unit: string, group_id: int, active: bool, cost_price: ?string}>
+     */
+    public function stockArticles(?array $groupIds = null): array
+    {
+        $where  = ['p.stock_relevant = 1'];
+        $params = [];
+        $types  = [];
+        $this->textAndGroups(null, null, $groupIds, $where, $params, $types);
+        $rows = $this->connection()->fetchAllAssociative(
+            'SELECT v.id AS variant_id, p.id AS product_id, v.number, v.label, p.name, v.unit, p.product_group_id, p.active AS product_active, v.active AS variant_active, v.cost_price'
+            . ' FROM article_product p JOIN article_variant v ON v.product_id = p.id WHERE ' . implode(' AND ', $where) . ' ORDER BY v.number ASC, v.id ASC',
+            $params,
+            $types
+        );
+
+        return array_map(static fn(array $r): array => [
+            'variant_id' => (int) $r['variant_id'],
+            'product_id' => (int) $r['product_id'],
+            'number'     => (string) $r['number'],
+            'name'       => trim((string) $r['name'] . ((string) $r['label'] !== '' ? ' ' . $r['label'] : '')),
+            'unit'       => (string) $r['unit'],
+            'group_id'   => (int) $r['product_group_id'],
+            'active'     => (bool) $r['product_active'] && (bool) $r['variant_active'],
+            'cost_price' => $r['cost_price'] !== null ? (string) $r['cost_price'] : null,
+        ], $rows);
     }
 
     /** How many variants Lager › Bestand shows for $search — the pager and the badge. */

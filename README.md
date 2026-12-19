@@ -63,17 +63,31 @@ Mounted by `z77/module-backend` (`src/Ui/Controllers/Order/ArticleController.php
 |---|---|---|
 | Stammdaten › Auftragswesen › Warengruppen | `/backend/order/product-group/list` | the tree; each group opens as a window (name, parent = move, defaults for new articles) |
 | Stammdaten › Auftragswesen › Artikel | `/backend/order/article/list` | the standard list with the product-group filter in the toolbar; each article opens as a window with its price history |
+| Auftragswesen › Lager › Bestand | `/backend/order/stock/list` | on hand, reserved, available per article; «+ Wareneingang ▾» opens the window «Lagerbewegung» |
+| Auftragswesen › Lager › Bewegungen | `/backend/order/stock-movement/list` | the stock journal, newest first; the lock opens the document of a movement |
+| Auftragswesen › Lager › Inventur | `/backend/order/stocktake/list` | the stocktakes, open and closed; «+ Inventur» opens one, its window counts, prints and closes it |
 
-Both screens and both windows carry German help (`res/view/templates/Backend/*/*.help.tpl.php`).
+The screens and windows carry German help (`res/view/templates/Backend/*/*.help.tpl.php`).
+
+## Stocktake («Inventur»)
+
+Auftragswesen › Lager › Inventur: open one for a count time (also in the past) over all stock articles
+or one product group, print the count list, enter the quantities, close it. Closing corrects the stock
+by the differences at the count time and freezes the valued list (quantity × cost price) for the
+accounts; nothing is posted to the books. A closed stocktake is corrected by a new one with the same
+count time; it starts with the quantities counted before. None is opened or closed while «Lager in
+Betrieb nehmen» is pending, and its count time lies after that step. Other modules can warn about open documents through the open-work scope `stocktake`.
 
 ## Not built yet
 
-- **Stock — screens and figures** (P7b, `docs/03-development/p7b-stock-plan.md`). Built (stage 1):
-  the journal `stock_movement` behind `StockLedgers::default()` (`JournalStockLedger`) — every
-  order write books its reservation and consumption, a reversal asks for a reason. Not built yet:
-  stock levels on screen, goods receipt and corrections, the stocktake, the go-live step «Lager in
-  Betrieb nehmen». «führt Bestand» is stored but decides nothing visible yet, and the list's
-  «Bestand» column only says ja / nein. The help says «Lager: noch nicht verfügbar — folgt».
+- **Stock — the rest of plan P7b** (`docs/03-development/p7b-stock-plan.md`). Built: the journal
+  `stock_movement` behind `StockLedgers::default()` (stage 1), the figures and the screens
+  Lager › Bestand / Bewegungen (stage 2), the manual movements — goods receipt, correction,
+  shrinkage, breakage, opening balance — through `Stock\StockBook` (stage 3), and the go-live step
+  «Lager in Betrieb nehmen» on Lager › Bestand (stage 4: brings the open orders from before the
+  journal in; registry `stockSources`), the stocktake (stage 5, above) and «Bestand per Stichtag» as
+  PDF or CSV (stage 6). Not built yet: the closing stage 7 (documentation, release). «führt Bestand»
+  decides only what is SHOWN, never what is booked.
 - Variants with options (vintage, size), shop categories (an article in several categories),
   per-customer prices, article numbers from a number range, reordering sibling groups.
 

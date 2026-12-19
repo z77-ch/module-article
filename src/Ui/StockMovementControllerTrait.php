@@ -5,12 +5,14 @@ use Z77\Core\DI,
     Z77\Core\Http\Response\HtmlResponse,
     Z77\Module\Article\Entities\ProductGroup,
     Z77\Module\Article\Repositories\ProductGroupRepository,
+    Z77\Module\Article\Stock\Entities\StockDocument,
     Z77\Module\Article\Stock\Entities\StockMovement,
     Z77\Module\Article\Stock\Repositories\StockMovementRepository,
     Z77\Module\Article\Stock\StockKind,
     Z77\Module\Article\Stock\StockMovementRow,
     Z77\Module\Article\Stock\StockSourceLink,
     Z77\Module\Article\Stock\StockSourceLinks,
+    Z77\Module\Article\Stock\StocktakeService,
     Z77\Shared\Listing\ColumnChoice,
     Z77\Shared\Listing\ListDefinition
 ;
@@ -29,9 +31,9 @@ use Z77\Core\DI,
  *     the reversal reason («Rückbuchung: …») where a movement has one, else the step, muted.
  *     The toolbar (hc2): the filters «Art» and «Warengruppe», then the help.
  *
- * Built in stage 2 without the action cell «+ Wareneingang | ▾» (board answer 4 «wie Bestand» — the
- * window «Lagerbewegung» comes with stage 3); until then the cell is EMPTY. Reads only; no
- * JavaScript of its own. The using class MUST provide (via its host base): `html()`, `em()`,
+ * The action cell (hc1) is «+ Wareneingang | ▾», the same as on Bestand (board answer 4, stage 3). A
+ * manual movement's document is the stock's own: «Lagerbeleg 57», its lock opens it
+ * ({@see StockDocumentControllerTrait}). Reads only; no JavaScript of its own. The using class MUST provide (via its host base): `html()`, `em()`,
  * `$layoutManager`, `$help`.
  */
 trait StockMovementControllerTrait
@@ -79,6 +81,7 @@ trait StockMovementControllerTrait
         ]);
         if (!$fetch) {
             $this->layoutManager->addPartials('toolbar', 'Backend/StockMovementController', self::MOVEMENT_NS, 'hc2');
+            $this->layoutManager->addPartials('act', 'Backend/StockDocumentController', self::MOVEMENT_NS, 'hc1');
         }
 
         return $response;
@@ -114,9 +117,21 @@ trait StockMovementControllerTrait
 
         $words = [];
         foreach ($rows as $row) {
+            if ($row->kind === StocktakeService::SOURCE) {
+                // A stocktake (stage 5): the lock opens its list; `effective_at` is its count time.
+                $words[$row->id] = ['kind' => StockKind::label($row->kind), 'document' => 'Inventur ' . $row->sourceRef,
+                    'href' => StockLayout::STOCKTAKE_BASE . '/edit?id=' . (int) $row->sourceRef, 'step' => 'Zählung ' . $row->effectiveAt->format('d.m.Y H:i')];
+                continue;
+            }
             if ($row->kind !== StockKind::SOURCE) {
-                // A manual movement (stage 3) or a stocktake (stage 5): its document is the stock's own.
-                $words[$row->id] = ['kind' => StockKind::label($row->kind), 'document' => '', 'href' => null, 'step' => ''];
+                // A manual movement: its document is the stock's own.
+                $manual          = $row->sourceType === StockDocument::SOURCE_TYPE;
+                $words[$row->id] = [
+                    'kind'     => StockKind::label($row->kind),
+                    'document' => $manual ? 'Lagerbeleg ' . $row->sourceRef : '',
+                    'href'     => $manual ? StockLayout::DOCUMENT_BASE . '/view?id=' . rawurlencode($row->sourceRef) : null,
+                    'step'     => '',
+                ];
                 continue;
             }
             $document = $documents[$row->sourceType][$row->sourceRef] ?? null;

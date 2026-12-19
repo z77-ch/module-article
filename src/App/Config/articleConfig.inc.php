@@ -6,7 +6,10 @@ use Z77\Module\Article\Entities\Price;
 use Z77\Module\Article\Entities\Product;
 use Z77\Module\Article\Entities\ProductGroup;
 use Z77\Module\Article\Entities\Variant;
+use Z77\Module\Article\Stock\Entities\StockDocument;
 use Z77\Module\Article\Stock\Entities\StockMovement;
+use Z77\Module\Article\Stock\Entities\Stocktake;
+use Z77\Module\Article\Stock\Entities\StocktakeLine;
 
 /**
  * Article module (ADR-040, plan §4b, P7 slim — `p7-order-plan.md` §4.1 / §8.1): the article
@@ -18,6 +21,9 @@ use Z77\Module\Article\Stock\Entities\StockMovement;
  * product, defaults for new articles). No variant options, no shop categories, no images.
  * P7b stage 1 (2026-12-18): the stock JOURNAL (`Stock\Entities\StockMovement`, table
  * `stock_movement`) behind the seam — `StockLedgers::default()` returns the journal ledger.
+ * Stage 3 (2026-12-19): the manual stock documents (`Stock\Entities\StockDocument`, table
+ * `stock_document`), written by `Stock\StockBook`. Stage 5 (2026-12-19): the stocktake
+ * (`Stock\Entities\Stocktake` / `StocktakeLine`), written by `Stock\StocktakeService`.
  *
  * This module has NO routes and no view area of its own: its backend screens are fragments
  * ({@see \Z77\Module\Article\Ui\ArticleControllerTrait}, {@see \Z77\Module\Article\Ui\ProductGroupControllerTrait})
@@ -25,7 +31,7 @@ use Z77\Module\Article\Stock\Entities\StockMovement;
  * `/backend/order/product-group/…` (ADR-018 pattern).
  *
  * Storage (ADR-039 decision 5 — announced here, nothing scans a directory): `ProductGroup`,
- * `Product`, `Variant`, `Price` and `StockMovement` are Doctrine; the migrations live in `res/migrations`. `Product` and `Variant` are
+ * `Product`, `Variant`, `Price`, `StockMovement`, `StockDocument`, `Stocktake` and `StocktakeLine` are Doctrine; the migrations live in `res/migrations`. `Product` and `Variant` are
  * EXTENDABLE master data (ADR-039 addendum 2026-10-08 (b)): a project overrides only the empty
  * class under `override/z77/module/article/src/Entities/` and migrates its own columns in
  * `override/z77/project/res/migrations/` — the FQCN stays the one announced here.
@@ -43,6 +49,9 @@ return [
         Variant::class,
         Price::class,
         StockMovement::class,
+        StockDocument::class,
+        Stocktake::class,
+        StocktakeLine::class,
     ],
 
     // First-setup steps 60 «Artikel erfassen» and 61 «Artikel ohne MWST-Code» (project checks —
